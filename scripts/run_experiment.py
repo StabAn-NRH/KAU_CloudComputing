@@ -137,13 +137,15 @@ def main():
         writer = csv.DictWriter(f, ["ts", "type", "rack", "pc", "device", "temp", "tasks"], lineterminator="\n")
         writer.writeheader()
         writer.writerows(alerts)
-    failed = sum(request_json(rack + "/status")["failed"] for rack in RACKS)
+    statuses = [request_json(rack + "/status") for rack in RACKS]
+    retried = sum(s["retried"] for s in statuses)
+    dropped = sum(s["dropped"] for s in statuses)
     compose("down", memtable=a.memtable)
 
     first, last = rows[0], rows[-1]
     rate = (last["temp_writes"] - first["temp_writes"]) / (last["elapsed_sec"] - first["elapsed_sec"])
     starts = sum(r["type"] == "START" for r in alerts)
-    print(f"\n초당 쓰기 {rate:.1f}건 (목표 144건), 전송 실패 {failed}건")
+    print(f"\n초당 쓰기 {rate:.1f}건 (목표 144건), 재전송 {retried}회, 버린 측정값 {dropped}건")
     print(f"경고 START {starts}건, END {len(alerts) - starts}건")
     print(f"저장: {path}")
 

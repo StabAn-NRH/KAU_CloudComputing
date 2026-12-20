@@ -24,6 +24,10 @@ MAX_TASKS = 10
 NOISE = 1.0
 # 응답을 기다리는 요청의 상한. monitor가 느려져도 연결과 작업이 끝없이 늘지 않게 한다.
 MAX_IN_FLIGHT = SERVER_COUNT * 2
+# 보내지 못한 측정값을 담아 두는 버퍼의 상한. 1초 주기면 monitor가 10분 동안 멈춰도 담을 수 있다.
+BUFFER_LIMIT = SERVER_COUNT * 600
+# 전송에 실패하면 이 시간(초) 동안 쉬었다가 다시 보낸다.
+RETRY_DELAY = 1.0
 
 log = logging.getLogger("uvicorn.error")
 
@@ -109,7 +113,11 @@ class Server:
 
 
 class Sender:
-    """응답을 기다리지 않고 보낸다. 실패한 측정값은 다시 보내지 않고 개수만 센다."""
+    """측정값을 버퍼에 넣고 오래된 것부터 보낸다.
+
+    전송에 실패하면 버리지 않고 버퍼 앞에 되돌려 잠시 뒤 다시 보낸다 (monitor가 멈췄다 돌아와도 빠지지 않게).
+    버퍼가 가득 차면 가장 오래된 값부터 버린다. monitor가 잘못된 요청이라며 거절한 값(4xx)은 다시 보내지 않는다.
+    """
 
     def __init__(self):
         self.client = httpx.AsyncClient(
@@ -117,36 +125,60 @@ class Sender:
             timeout=5.0,
             limits=httpx.Limits(max_connections=SERVER_COUNT, max_keepalive_connections=SERVER_COUNT),
         )
+        self.buffer = deque()  # 아직 보내지 못한 측정값, 오래된 순서
         self.in_flight = 0
-        self.sent = 0
-        self.failed = 0
-        self.tasks = set()  # 실행 중인 전송 작업이 중간에 사라지지 않게 참조를 잡아 둔다
+        self.sent = 0          # monitor가 받은 측정값
+        self.retried = 0       # 실패해서 다시 보낸 횟수
+        self.dropped = 0       # 버퍼가 차거나 monitor가 거절해 버린 측정값
+        self.paused_until = 0.0
+        self.tasks = set()     # 실행 중인 전송 작업이 중간에 사라지지 않게 참조를 잡아 둔다
 
-    def send(self, reading):
-        if self.in_flight >= MAX_IN_FLIGHT:
-            self._fail("응답 대기 중인 요청이 상한에 도달해 보내지 않음")
-            return
-        self.in_flight += 1
-        task = asyncio.create_task(self._post(reading))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+    def add(self, reading):
+        if len(self.buffer) >= BUFFER_LIMIT:
+            self.buffer.popleft()
+            self._drop("버퍼가 가득 차 가장 오래된 측정값을 버림")
+        self.buffer.append(reading)
+        self.pump()
+
+    def pump(self):
+        """응답 대기 상한 안에서 버퍼의 측정값을 오래된 것부터 보낸다."""
+        while self.buffer and self.in_flight < MAX_IN_FLIGHT and time.monotonic() >= self.paused_until:
+            reading = self.buffer.popleft()
+            self.in_flight += 1
+            task = asyncio.create_task(self._post(reading))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
 
     async def _post(self, reading):
         try:
             response = await self.client.post("/readings", json=reading)
+        except httpx.HTTPError as e:
+            self._retry(reading, repr(e))
+        else:
             if response.is_success:
                 self.sent += 1
+            elif response.status_code >= 500:
+                self._retry(reading, f"HTTP {response.status_code}")
             else:
-                self._fail(f"HTTP {response.status_code}")
-        except httpx.HTTPError as e:
-            self._fail(repr(e))
+                self._drop(f"monitor가 거절함: HTTP {response.status_code}")
         finally:
             self.in_flight -= 1
+            self.pump()
 
-    def _fail(self, reason):
-        if self.failed % 100 == 0:
-            log.warning("전송 실패 (누적 %d건): %s", self.failed + 1, reason)
-        self.failed += 1
+    def _retry(self, reading, reason):
+        if self.retried % 100 == 0:
+            log.warning("전송 실패, 다시 보냄 (누적 %d회, 버퍼 %d건): %s", self.retried + 1, len(self.buffer), reason)
+        self.retried += 1
+        if len(self.buffer) >= BUFFER_LIMIT:
+            self._drop("버퍼가 가득 차 다시 보낼 측정값을 버림")
+        else:
+            self.buffer.appendleft(reading)
+        self.paused_until = time.monotonic() + RETRY_DELAY
+
+    def _drop(self, reason):
+        if self.dropped % 100 == 0:
+            log.warning("측정값 버림 (누적 %d건): %s", self.dropped + 1, reason)
+        self.dropped += 1
 
 
 servers = {f"PC{i:02d}": Server(f"PC{i:02d}") for i in range(1, SERVER_COUNT + 1)}
@@ -154,7 +186,11 @@ sender = Sender()
 
 
 async def run_ticks():
-    """주기마다 서버 12대를 진행시키고 전송한다. 밀린 주기는 몰아서 보내지 않고 건너뛴다."""
+    """주기마다 서버 12대를 진행시켜 측정값을 버퍼에 넣는다.
+
+    CPU가 바빠 주기를 놓치면 그 순간의 온도는 잴 수 없으므로 몰아서 측정하지 않고 건너뛴다.
+    이미 잰 값 중 못 보낸 것은 Sender가 다시 보낸다.
+    """
     interval = INTERVAL_MS / 1000
     last = time.monotonic()
     next_at = last + interval
@@ -166,7 +202,7 @@ async def run_ticks():
             last = mono
             now = now_ms()
             for server in servers.values():
-                sender.send(server.tick(now, dt))
+                sender.add(server.tick(now, dt))
             next_at += interval
             if next_at < mono:
                 next_at = mono + interval
@@ -214,7 +250,8 @@ async def stop(pc: str, count: int | None = Query(default=None, ge=1)):
 async def status():
     readings = [s.last for s in servers.values() if s.last is not None]
     return {"rack": RACK_ID, "intervalMs": INTERVAL_MS, "sent": sender.sent,
-            "failed": sender.failed, "servers": readings}
+            "retried": sender.retried, "dropped": sender.dropped,
+            "buffered": len(sender.buffer), "servers": readings}
 
 
 @app.exception_handler(TaskLimitError)

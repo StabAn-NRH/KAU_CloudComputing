@@ -36,11 +36,13 @@ python3 scripts/rackctl assign R01 PC03 2       # 중지할 때까지 실행
 python3 scripts/rackctl stop R01 PC03 1         # 1개 중지
 python3 scripts/rackctl stop R01 PC03 all       # 전부 중지
 
-python3 scripts/rackctl status R01              # 서버별 태스크 수와 온도
+python3 scripts/rackctl status R01              # 서버별 태스크 수와 온도, 전송 상태
 python3 scripts/rackctl temp R01 PC03 GPU 10    # 최근 10초 온도 (RocksDB 범위 조회)
 python3 scripts/rackctl alerts                  # 전체 경고 (alerts R01, alerts R01 PC03도 가능)
 python3 scripts/rackctl stats                   # SST 파일 수, flush와 compaction 횟수
 ```
+
+rack은 측정값을 버퍼에 넣고 순서대로 보낸다. monitor가 멈추면 버퍼에 쌓아 두었다가(최대 7,200건, 1초 주기로 10분 분량) 돌아오면 다시 보내고, 버퍼가 차면 가장 오래된 값부터 버린다. `status`의 `재전송`, `대기`, `버림`이 이 상태를 보여준다.
 
 `rackctl`은 Ubuntu 기본 Python만 쓰므로 따로 설치할 것이 없다. 서버 1대의 태스크는 최대 10개이고, 넘는 요청은 전체가 거절된다. `rackctl`은 아래 REST API를 부른다.
 
@@ -72,7 +74,7 @@ python3 scripts/plot.py                   # 그래프와 요약표
 ```
 
 컨테이너가 뜬 뒤 monitor가 응답하면 20초 안정화하고 측정을 시작한다. 측정 1분에 랙마다 PC01~PC03에 태스크 2개씩을 5분 동안 배정한다.
-끝나면 초당 쓰기 건수(목표 144건), 전송 실패 건수, 경고 건수(START 12건, END 12건)가 출력된다. 전송 실패가 많으면 VM이 바빴던 것이므로 다시 실행한다.
+끝나면 초당 쓰기 건수(목표 144건), 재전송 횟수, 버린 측정값 수, 경고 건수(START 12건, END 12건)가 출력된다. 버린 측정값이 있거나 재전송이 많으면 VM이 바빴던 것이므로 다시 실행한다.
 
 결과는 `results/`에 저장된다.
 

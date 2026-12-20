@@ -52,7 +52,8 @@ def stop(a):
 def status(a):
     for rack in [a.rack] if a.rack else RACKS:
         r = call("GET", RACKS[rack], "/status")
-        print(f"[{rack}] 주기 {r['intervalMs']}ms, 전송 성공 {r['sent']}건, 실패 {r['failed']}건")
+        print(f"[{rack}] 주기 {r['intervalMs']}ms, 전송 성공 {r['sent']}건, 재전송 {r['retried']}회,"
+              f" 대기 {r['buffered']}건, 버림 {r['dropped']}건")
         print("  PC     TASKS    CPU    GPU    MEM")
         for s in r["servers"]:
             print(f"  {s['pc']}   {s['tasks']:>5}  {s['cpu']:5.2f}  {s['gpu']:5.2f}  {s['mem']:5.2f}")
