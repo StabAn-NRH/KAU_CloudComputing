@@ -4,8 +4,10 @@
 
 주의: data/의 기존 RocksDB 데이터를 지운다.
 
-예) python3 scripts/run_experiment.py 1000
-    python3 scripts/run_experiment.py 100
+전송 주기는 1초로 고정하고, RocksDB memtable 크기(KB)를 바꿔 비교한다.
+
+예) python3 scripts/run_experiment.py 1024
+    python3 scripts/run_experiment.py 256
 """
 import argparse
 import csv
@@ -29,8 +31,8 @@ def request_json(url, body=None):
         return json.load(response)
 
 
-def compose(*args, interval):
-    env = {**os.environ, "INTERVAL_MS": str(interval)}
+def compose(*args, memtable):
+    env = {**os.environ, "MEMTABLE_KB": str(memtable)}
     subprocess.run(["docker", "compose", *args], cwd=SRC, env=env, check=True)
 
 
@@ -59,7 +61,7 @@ def flatten(elapsed, s):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("interval", type=int, help="전송 주기(ms): 1000 또는 100")
+    parser.add_argument("memtable", type=int, help="memtable 크기(KB): 1024 또는 256")
     parser.add_argument("--duration", type=int, default=600, help="실험 시간(초)")
     parser.add_argument("--sample", type=int, default=10, help="측정 간격(초)")
     parser.add_argument("--assign-at", type=int, default=60, help="태스크를 배정할 시각(초)")
@@ -68,14 +70,14 @@ def main():
     results = SRC / "results"
     results.mkdir(exist_ok=True)
 
-    print(f"== 전송 주기 {a.interval}ms, {a.duration}초 실험 ==", flush=True)
-    compose("down", interval=a.interval)
+    print(f"== memtable {a.memtable}KB, {a.duration}초 실험 ==", flush=True)
+    compose("down", memtable=a.memtable)
     # 파일 주인이 컨테이너의 root이므로 컨테이너 안에서 지운다
     compose("run", "--rm", "--no-deps", "--entrypoint", "find", "monitor",
-            "/data", "-mindepth", "1", "-delete", interval=a.interval)
-    compose("up", "-d", "--wait", interval=a.interval)
+            "/data", "-mindepth", "1", "-delete", memtable=a.memtable)
+    compose("up", "-d", "--wait", memtable=a.memtable)
 
-    path = results / f"interval_{a.interval}ms.csv"
+    path = results / f"memtable_{a.memtable}kb.csv"
     start = time.monotonic()
     assigned = False
     rows = []
@@ -105,17 +107,17 @@ def main():
                   f"  경고 {row['alert_writes']}", flush=True)
 
     alerts = sorted(request_json(MONITOR + "/alerts"), key=lambda r: r["ts"])
-    with (results / f"alerts_{a.interval}ms.csv").open("w", newline="") as f:
+    with (results / f"alerts_{a.memtable}kb.csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, ["ts", "type", "rack", "pc", "device", "temp", "tasks"], lineterminator="\n")
         writer.writeheader()
         writer.writerows(alerts)
     failed = sum(request_json(rack + "/status")["failed"] for rack in RACKS)
-    compose("down", interval=a.interval)
+    compose("down", memtable=a.memtable)
 
     first, last = rows[0], rows[-1]
     rate = (last["temp_writes"] - first["temp_writes"]) / (last["elapsed_sec"] - first["elapsed_sec"])
     starts = sum(r["type"] == "START" for r in alerts)
-    print(f"\n초당 쓰기 {rate:.1f}건 (목표 {144 * 1000 / a.interval:.0f}건), 전송 실패 {failed}건")
+    print(f"\n초당 쓰기 {rate:.1f}건 (목표 144건), 전송 실패 {failed}건")
     print(f"경고 START {starts}건, END {len(alerts) - starts}건")
     print(f"저장: {path}")
 

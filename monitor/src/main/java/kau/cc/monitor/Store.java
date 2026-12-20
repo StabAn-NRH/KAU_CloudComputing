@@ -57,6 +57,7 @@ public class Store {
     public record Alert(String rack, String pc, String device, long ts, String type, double temp, int tasks) {}
 
     private final Path dir;
+    private final long memtableKb;
     private final ObjectMapper json;
     private final AlertJudge judge = new AlertJudge();
 
@@ -72,10 +73,12 @@ public class Store {
     private final WriteOptions writeOptions;
     private final RocksDB db;
 
-    Store(@Value("${monitor.db-path}") String path, ObjectMapper json) throws RocksDBException, IOException {
+    Store(@Value("${monitor.db-path}") String path, @Value("${monitor.memtable-kb}") long memtableKb,
+          ObjectMapper json) throws RocksDBException, IOException {
         RocksDB.loadLibrary();
         this.dir = Files.createDirectories(Path.of(path));
         this.json = json;
+        this.memtableKb = memtableKb;
         listener = countingListener();
         statistics = new Statistics();
         options = new Options()
@@ -83,7 +86,7 @@ public class Store {
                 .setStatistics(statistics)
                 .setListeners(List.of(listener))
                 // 10분 실험에서 flush와 compaction이 보이도록 기본값보다 줄인다 (SPEC 7.1)
-                .setWriteBufferSize(MB)                     // memtable, 기본 64MB
+                .setWriteBufferSize(memtableKb * 1024)      // memtable, 기본 64MB. 실험 변수
                 .setMaxBytesForLevelBase(4 * MB)            // L1 목표 크기, 기본 256MB
                 .setTargetFileSizeBase(MB)                  // SST 목표 크기, 기본 64MB
                 .setLevelCompactionDynamicLevelBytes(false) // L0 -> L1 -> L2 순서로 내려가게 한다
@@ -93,7 +96,7 @@ public class Store {
         for (Alert a : alerts(null, null)) { // 장치별로 시간순이므로 마지막 기록이 현재 상태가 된다
             judge.restore(sensor(a.rack(), a.pc(), a.device()), a.type().equals("START"), a.ts());
         }
-        log.info("RocksDB 열림: {}", path);
+        log.info("RocksDB 열림: {}, memtable {}KB", path, memtableKb);
     }
 
     /** flush와 compaction이 끝날 때마다 RocksDB가 불러 주는 리스너. */
@@ -203,6 +206,7 @@ public class Store {
             levels.add(Map.of("level", level.level(), "files", files, "bytes", level.size()));
         }
         Map<String, Object> s = new LinkedHashMap<>();
+        s.put("memtableKb", memtableKb);
         s.put("tempWrites", tempWrites.get());
         s.put("alertWrites", alertWrites.get());
         s.put("sstFiles", sstFiles);

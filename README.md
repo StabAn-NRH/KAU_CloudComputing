@@ -23,8 +23,8 @@ sudo usermod -aG docker $USER    # 로그아웃 후 다시 로그인해야 적�
 
 ```bash
 docker compose build
-docker compose up -d --wait                     # 전송 주기 1초 (기본값)
-INTERVAL_MS=100 docker compose up -d --wait     # 전송 주기 100ms (재빌드 필요 없음)
+docker compose up -d --wait                     # memtable 1MB (기본값)
+MEMTABLE_KB=256 docker compose up -d --wait     # memtable 256KB (재빌드 필요 없음)
 docker compose ps
 ```
 
@@ -63,18 +63,18 @@ docker compose ps
 
 ## 5. 측정 실험
 
-조건마다 10분이 걸린다. **시작할 때 `data/`의 기존 데이터를 지운다.**
+전송 주기는 1초(초당 144건)로 고정하고 RocksDB memtable 크기를 바꿔 비교한다. 조건마다 10분이 걸린다. **시작할 때 `data/`의 기존 데이터를 지운다.**
 
 ```bash
-python3 scripts/run_experiment.py 1000    # 조건 A: 1초 주기
-python3 scripts/run_experiment.py 100     # 조건 B: 100ms 주기
+python3 scripts/run_experiment.py 1024    # 조건 A: memtable 1MB
+python3 scripts/run_experiment.py 256     # 조건 B: memtable 256KB
 python3 scripts/plot.py                   # 그래프와 요약표
 ```
 
 실험 중에는 1분에 랙마다 PC01~PC03에 태스크 2개씩을 5분 동안 배정한다. 결과는 `results/`에 저장된다.
 
-- `interval_1000ms.csv`, `interval_100ms.csv`: 10초마다 기록한 측정값
-- `alerts_1000ms.csv`, `alerts_100ms.csv`: 경고 기록
+- `memtable_1024kb.csv`, `memtable_256kb.csv`: 10초마다 기록한 측정값
+- `alerts_1024kb.csv`, `alerts_256kb.csv`: 경고 기록
 - `comparison.png`, `summary.md`: 두 조건 비교
 
 ## 6. 종료와 정리

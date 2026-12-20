@@ -10,13 +10,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 RESULTS = Path(__file__).resolve().parent.parent / "results"
-CONDITIONS = [("1000ms", "1 s interval", "#257de0"), ("100ms", "100 ms interval", "#f47230")]
+CONDITIONS = [("1024kb", "memtable 1 MB", "#257de0"), ("256kb", "memtable 256 KB", "#f47230")]
 INK, MUTED, GRID = "#191919", "#666666", "#e7e7e7"
 MB = 1024 * 1024
 
 
 def load(name):
-    with (RESULTS / f"interval_{name}.csv").open() as f:
+    with (RESULTS / f"memtable_{name}.csv").open() as f:
         rows = list(csv.DictReader(f))
     return {k: [r[k] if k == "compactions_by_level" else float(r[k]) for r in rows] for k in rows[0]}
 
@@ -74,7 +74,7 @@ def summarize(data):
         ("쓰기 증폭 (flush+compaction)/flush",
          [f"{(f + c) / f:.2f}" if f else "-" for f, c in zip(flushed, compacted)]),
     ]
-    lines = ["| 항목 | 1초 주기 | 100ms 주기 |", "|---|---|---|"]
+    lines = ["| 항목 | memtable 1MB | memtable 256KB |", "|---|---|---|"]
     lines += [f"| {label} | {a} | {b} |" for label, (a, b) in rows]
     text = "\n".join(lines) + "\n"
     (RESULTS / "summary.md").write_text(text, encoding="utf-8")

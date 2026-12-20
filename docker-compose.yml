@@ -1,6 +1,7 @@
 # Created: 2026-12-21 04:21
 # rack 4개 + monitor 1개.
-# 전송 주기 변경: INTERVAL_MS=100 docker compose up -d --wait
+# 전송 주기는 1초로 고정한다.
+# memtable 크기 변경: MEMTABLE_KB=256 docker compose up -d --wait (기본 1024)
 name: rackmon
 
 x-healthcheck: &healthcheck
@@ -19,7 +20,7 @@ x-rack: &rack
 
 x-rack-env: &rack-env
   SERVER_COUNT: 12
-  INTERVAL_MS: ${INTERVAL_MS:-1000}
+  INTERVAL_MS: 1000
   MONITOR_URL: http://monitor:8080
   JAVA_TOOL_OPTIONS: -Xmx256m
 
@@ -30,6 +31,7 @@ services:
     container_name: monitor
     environment:
       DB_PATH: /data
+      MEMTABLE_KB: ${MEMTABLE_KB:-1024}
       JAVA_TOOL_OPTIONS: -Xmx512m
     volumes:
       - ./data:/data          # SST 파일을 호스트에서 볼 수 있게 한다
