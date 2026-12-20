@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""랙 시뮬레이터 명령 도구. 태스크 명령은 해당 rack으로, 조회는 monitor로 보낸다."""
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+MONITOR = "http://127.0.0.1:8080"
+RACKS = {f"R{i:02d}": f"http://127.0.0.1:{8080 + i}" for i in range(1, 5)}
+
+
+def call(method, base, path, params=None, body=None):
+    url = base + path
+    if params:
+        url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(url, data, {"Content-Type": "application/json"}, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as e:
+        text = e.read().decode()
+        try:
+            text = json.loads(text).get("error", text)
+        except ValueError:
+            pass
+        sys.exit(f"오류 ({e.code}): {text}")
+    except OSError as e:
+        sys.exit(f"연결 실패: {url} ({e})")
+
+
+def when(ms):
+    return datetime.fromtimestamp(ms / 1000).strftime("%H:%M:%S.%f")[:-3]
+
+
+def assign(a):
+    body = {"pc": a.pc, "count": a.count, "durationSec": a.seconds}
+    r = call("POST", RACKS[a.rack], "/tasks", body=body)
+    length = "중지할 때까지" if a.seconds is None else f"{a.seconds}초 동안"
+    print(f"{a.rack} {a.pc}: 태스크 {a.count}개 배정 ({length}), 현재 {r['tasks']}개")
+
+
+def stop(a):
+    count = None if a.count == "all" else a.count
+    r = call("DELETE", RACKS[a.rack], "/tasks", {"pc": a.pc, "count": count})
+    print(f"{a.rack} {a.pc}: 태스크 중지, 현재 {r['tasks']}개")
+
+
+def status(a):
+    for rack in [a.rack] if a.rack else RACKS:
+        r = call("GET", RACKS[rack], "/status")
+        print(f"[{rack}] 주기 {r['intervalMs']}ms, 전송 성공 {r['sent']}건, 실패 {r['failed']}건")
+        print("  PC     TASKS    CPU    GPU    MEM")
+        for s in r["servers"]:
+            print(f"  {s['pc']}   {s['tasks']:>5}  {s['cpu']:5.2f}  {s['gpu']:5.2f}  {s['mem']:5.2f}")
+
+
+def temp(a):
+    rows = call("GET", MONITOR, "/temps",
+                {"rack": a.rack, "pc": a.pc, "device": a.device, "lastSec": a.seconds})
+    for r in rows:
+        print(f"{when(r['ts'])}  {a.rack}_{a.pc}_{a.device}_{r['ts']}  {r['temp']:.2f}")
+    print(f"총 {len(rows)}건")
+
+
+def alerts(a):
+    rows = call("GET", MONITOR, "/alerts", {"rack": a.rack, "pc": a.pc})
+    for r in sorted(rows, key=lambda r: r["ts"]):
+        print(f"{when(r['ts'])}  {r['type']:<5}  {r['rack']} {r['pc']} {r['device']}"
+              f"  {r['temp']:.2f}도  태스크 {r['tasks']}개")
+    print(f"총 {len(rows)}건")
+
+
+def stats(_):
+    s = call("GET", MONITOR, "/stats")
+    print(f"쓰기: 온도 {s['tempWrites']}건, 경고 {s['alertWrites']}건")
+    by_level = ", ".join(f"{k} {v}회" for k, v in s["compactionsByLevel"].items())
+    print(f"flush {s['flushes']}회, compaction {s['compactions']}회" + (f" ({by_level})" if by_level else ""))
+    print(f"SST {s['sstFiles']}개 ({s['sstBytes'] / 1024:.0f} KB), DB 폴더 {s['dbDirBytes'] / 1024:.0f} KB")
+    for level in s["levels"]:
+        if level["files"]:
+            print(f"  L{level['level']}: {level['files']}개, {level['bytes'] / 1024:.0f} KB")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="rackctl", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def command(function, help_text):
+        p = sub.add_parser(function.__name__, help=help_text)
+        p.set_defaults(run=function)
+        return p
+
+    p = command(assign, "태스크 배정 (초를 생략하면 중지할 때까지 실행)")
+    p.add_argument("rack", choices=RACKS)
+    p.add_argument("pc")
+    p.add_argument("count", type=int)
+    p.add_argument("seconds", type=int, nargs="?")
+    p = command(stop, "태스크 중지 (개수 또는 all)")
+    p.add_argument("rack", choices=RACKS)
+    p.add_argument("pc")
+    p.add_argument("count")
+    p = command(status, "서버별 현재 태스크 수와 온도")
+    p.add_argument("rack", choices=RACKS, nargs="?")
+    p = command(temp, "최근 N초 온도 조회 (RocksDB 범위 조회)")
+    p.add_argument("rack", choices=RACKS)
+    p.add_argument("pc")
+    p.add_argument("device", choices=["CPU", "GPU", "MEM"])
+    p.add_argument("seconds", type=int)
+    p = command(alerts, "경고 기록 조회")
+    p.add_argument("rack", choices=RACKS, nargs="?")
+    p.add_argument("pc", nargs="?")
+    command(stats, "RocksDB 통계")
+
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

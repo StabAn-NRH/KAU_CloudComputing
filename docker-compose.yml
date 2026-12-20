@@ -1,0 +1,74 @@
+# Created: 2026-12-21 04:21
+# rack 4개 + monitor 1개.
+# 전송 주기 변경: INTERVAL_MS=100 docker compose up -d --wait
+name: rackmon
+
+x-healthcheck: &healthcheck
+  test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8080"]
+  interval: 2s
+  timeout: 2s
+  retries: 60
+
+x-rack: &rack
+  build: ./rack
+  image: rackmon-rack
+  depends_on:
+    monitor:
+      condition: service_healthy
+  healthcheck: *healthcheck
+
+x-rack-env: &rack-env
+  SERVER_COUNT: 12
+  INTERVAL_MS: ${INTERVAL_MS:-1000}
+  MONITOR_URL: http://monitor:8080
+  JAVA_TOOL_OPTIONS: -Xmx256m
+
+services:
+  monitor:
+    build: ./monitor
+    image: rackmon-monitor
+    container_name: monitor
+    environment:
+      DB_PATH: /data
+      JAVA_TOOL_OPTIONS: -Xmx512m
+    volumes:
+      - ./data:/data          # SST 파일을 호스트에서 볼 수 있게 한다
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck: *healthcheck
+
+  rack1:
+    <<: *rack
+    container_name: rack-R01
+    environment:
+      <<: *rack-env
+      RACK_ID: R01
+    ports:
+      - "127.0.0.1:8081:8080"
+
+  rack2:
+    <<: *rack
+    container_name: rack-R02
+    environment:
+      <<: *rack-env
+      RACK_ID: R02
+    ports:
+      - "127.0.0.1:8082:8080"
+
+  rack3:
+    <<: *rack
+    container_name: rack-R03
+    environment:
+      <<: *rack-env
+      RACK_ID: R03
+    ports:
+      - "127.0.0.1:8083:8080"
+
+  rack4:
+    <<: *rack
+    container_name: rack-R04
+    environment:
+      <<: *rack-env
+      RACK_ID: R04
+    ports:
+      - "127.0.0.1:8084:8080"

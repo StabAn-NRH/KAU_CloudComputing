@@ -1,0 +1,5 @@
+data/
+target/
+__pycache__/
+*.mp4
+*.zip

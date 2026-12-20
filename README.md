@@ -1,0 +1,86 @@
+# 서버랙 PC 온도 모니터링 시뮬레이터 (RocksDB + Docker)
+
+서버 48대(랙 4개 × 12대)의 CPU/GPU/MEM 온도를 시뮬레이션하고, 과열 경고와 함께 RocksDB에 저장한다.
+
+| 컨테이너 | 역할 | 포트(VM 내부) |
+|---|---|---|
+| `rack-R01` ~ `rack-R04` | 서버 12대의 태스크와 온도를 시뮬레이션하고 monitor로 전송 | 8081 ~ 8084 |
+| `monitor` | 온도 수신, 경고 판정, RocksDB 저장, 조회 | 8080 |
+
+## 1. 환경과 설치
+
+Ubuntu 24.04 VM, Docker와 compose, Python 3. Java와 Maven은 Docker 안에서 쓰므로 설치하지 않아도 된다.
+
+```bash
+sudo apt update
+sudo apt install -y docker.io docker-compose-v2 docker-buildx python3-matplotlib
+sudo usermod -aG docker $USER    # 로그아웃 후 다시 로그인해야 적용된다
+```
+
+## 2. 빌드와 실행
+
+아래 명령은 모두 `src/` 폴더에서 실행한다.
+
+```bash
+docker compose build
+docker compose up -d --wait                     # 전송 주기 1초 (기본값)
+INTERVAL_MS=100 docker compose up -d --wait     # 전송 주기 100ms (재빌드 필요 없음)
+docker compose ps
+```
+
+## 3. 태스크와 조회
+
+```bash
+./scripts/rackctl assign R01 PC03 2 60    # 태스크 2개를 60초 동안 실행
+./scripts/rackctl assign R01 PC03 2       # 중지할 때까지 실행
+./scripts/rackctl stop R01 PC03 1         # 1개 중지
+./scripts/rackctl stop R01 PC03 all       # 전부 중지
+
+./scripts/rackctl status R01              # 서버별 태스크 수와 온도
+./scripts/rackctl temp R01 PC03 GPU 10    # 최근 10초 온도 (RocksDB 범위 조회)
+./scripts/rackctl alerts                  # 전체 경고 (alerts R01, alerts R01 PC03도 가능)
+./scripts/rackctl stats                   # SST 파일 수, flush와 compaction 횟수
+```
+
+서버 1대의 태스크는 최대 10개이고, 넘는 요청은 전체가 거절된다. `rackctl`은 아래 REST API를 부른다.
+
+| 대상 | 요청 |
+|---|---|
+| rack | `POST /tasks` `{"pc":"PC03","count":2,"durationSec":60}` |
+| rack | `DELETE /tasks?pc=PC03&count=1` (count 생략 시 전부) |
+| rack | `GET /status` |
+| monitor | `GET /temps?rack=R01&pc=PC03&device=GPU&lastSec=10` (또는 `from`, `to` 밀리초) |
+| monitor | `GET /alerts?rack=R01&pc=PC03` (rack, pc 생략 가능) |
+| monitor | `GET /stats` |
+| monitor | `POST /readings` (rack이 온도를 보낼 때 사용) |
+
+## 4. RocksDB 키
+
+| 종류 | 키 | 값 |
+|---|---|---|
+| 온도 | `R01_PC03_CPU_1734651234567` | `62.37` |
+| 경고 | `ALERT_R01_PC03_GPU_1734651299000` | `{"type":"START","temp":76.82,"tasks":2}` |
+
+## 5. 측정 실험
+
+조건마다 10분이 걸린다. **시작할 때 `data/`의 기존 데이터를 지운다.**
+
+```bash
+python3 scripts/run_experiment.py 1000    # 조건 A: 1초 주기
+python3 scripts/run_experiment.py 100     # 조건 B: 100ms 주기
+python3 scripts/plot.py                   # 그래프와 요약표
+```
+
+실험 중에는 1분에 랙마다 PC01~PC03에 태스크 2개씩을 5분 동안 배정한다. 결과는 `results/`에 저장된다.
+
+- `interval_1000ms.csv`, `interval_100ms.csv`: 10초마다 기록한 측정값
+- `alerts_1000ms.csv`, `alerts_100ms.csv`: 경고 기록
+- `comparison.png`, `summary.md`: 두 조건 비교
+
+## 6. 종료와 정리
+
+```bash
+docker compose down              # 종료 (데이터는 data/에 남는다)
+sudo rm -rf data                 # RocksDB 데이터 삭제
+docker compose down --rmi all    # 이미지까지 삭제
+```

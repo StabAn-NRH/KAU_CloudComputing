@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# Created: 2026-12-21 04:21
+"""조건 하나를 끝까지 실행한다: DB 비우기 -> 컨테이너 시작 -> 측정값 CSV 기록 -> 종료.
+
+주의: data/의 기존 RocksDB 데이터를 지운다.
+
+예) python3 scripts/run_experiment.py 1000
+    python3 scripts/run_experiment.py 100
+"""
+import argparse
+import csv
+import json
+import os
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent
+MONITOR = "http://127.0.0.1:8080"
+RACKS = [f"http://127.0.0.1:{port}" for port in range(8081, 8085)]
+LEVELS = 4  # CSV에 기록할 레벨 수 (L0~L3)
+
+
+def request_json(url, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(url, data, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+def compose(*args, interval):
+    env = {**os.environ, "INTERVAL_MS": str(interval)}
+    subprocess.run(["docker", "compose", *args], cwd=SRC, env=env, check=True)
+
+
+def flatten(elapsed, s):
+    row = {
+        "elapsed_sec": round(elapsed, 1),
+        "temp_writes": s["tempWrites"],
+        "alert_writes": s["alertWrites"],
+        "sst_files": s["sstFiles"],
+        "sst_bytes": s["sstBytes"],
+    }
+    for level in s["levels"][:LEVELS]:
+        row[f"l{level['level']}_files"] = level["files"]
+        row[f"l{level['level']}_bytes"] = level["bytes"]
+    row.update({
+        "flushes": s["flushes"],
+        "compactions": s["compactions"],
+        "compactions_by_level": ";".join(f"{k}:{v}" for k, v in s["compactionsByLevel"].items()),
+        "flush_write_bytes": s["flushWriteBytes"],
+        "compact_read_bytes": s["compactReadBytes"],
+        "compact_write_bytes": s["compactWriteBytes"],
+        "db_dir_bytes": s["dbDirBytes"],
+    })
+    return row
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("interval", type=int, help="전송 주기(ms): 1000 또는 100")
+    parser.add_argument("--duration", type=int, default=600, help="실험 시간(초)")
+    parser.add_argument("--sample", type=int, default=10, help="측정 간격(초)")
+    parser.add_argument("--assign-at", type=int, default=60, help="태스크를 배정할 시각(초)")
+    parser.add_argument("--task-sec", type=int, default=300, help="태스크 지속 시간(초)")
+    a = parser.parse_args()
+    results = SRC / "results"
+    results.mkdir(exist_ok=True)
+
+    print(f"== 전송 주기 {a.interval}ms, {a.duration}초 실험 ==", flush=True)
+    compose("down", interval=a.interval)
+    # 파일 주인이 컨테이너의 root이므로 컨테이너 안에서 지운다
+    compose("run", "--rm", "--no-deps", "--entrypoint", "find", "monitor",
+            "/data", "-mindepth", "1", "-delete", interval=a.interval)
+    compose("up", "-d", "--wait", interval=a.interval)
+
+    path = results / f"interval_{a.interval}ms.csv"
+    start = time.monotonic()
+    assigned = False
+    rows = []
+    with path.open("w", newline="") as f:
+        for at in range(0, a.duration + 1, a.sample):
+            while True:
+                if not assigned and time.monotonic() - start >= a.assign_at:
+                    for rack in RACKS:
+                        for pc in ("PC01", "PC02", "PC03"):
+                            request_json(rack + "/tasks", {"pc": pc, "count": 2, "durationSec": a.task_sec})
+                    assigned = True
+                    print(f"-- 랙마다 PC01~PC03에 태스크 2개씩 {a.task_sec}초 배정", flush=True)
+                wait = start + at - time.monotonic()
+                if wait <= 0:
+                    break
+                time.sleep(min(wait, 0.5))
+            row = flatten(time.monotonic() - start, request_json(MONITOR + "/stats"))
+            if not rows:
+                writer = csv.DictWriter(f, row.keys(), lineterminator="\n")
+                writer.writeheader()
+            writer.writerow(row)
+            f.flush()
+            rows.append(row)
+            print(f"{row['elapsed_sec']:>6}s  쓰기 {row['temp_writes']:>7}  SST {row['sst_files']:>3}"
+                  f"  (L0 {row['l0_files']}, L1 {row['l1_files']}, L2 {row['l2_files']})"
+                  f"  flush {row['flushes']:>3}  compaction {row['compactions']:>3}"
+                  f"  경고 {row['alert_writes']}", flush=True)
+
+    alerts = sorted(request_json(MONITOR + "/alerts"), key=lambda r: r["ts"])
+    with (results / f"alerts_{a.interval}ms.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, ["ts", "type", "rack", "pc", "device", "temp", "tasks"], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(alerts)
+    failed = sum(request_json(rack + "/status")["failed"] for rack in RACKS)
+    compose("down", interval=a.interval)
+
+    first, last = rows[0], rows[-1]
+    rate = (last["temp_writes"] - first["temp_writes"]) / (last["elapsed_sec"] - first["elapsed_sec"])
+    starts = sum(r["type"] == "START" for r in alerts)
+    print(f"\n초당 쓰기 {rate:.1f}건 (목표 {144 * 1000 / a.interval:.0f}건), 전송 실패 {failed}건")
+    print(f"경고 START {starts}건, END {len(alerts) - starts}건")
+    print(f"저장: {path}")
+
+
+if __name__ == "__main__":
+    main()
