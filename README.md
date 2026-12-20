@@ -31,18 +31,18 @@ docker compose ps
 ## 3. 태스크와 조회
 
 ```bash
-./scripts/rackctl assign R01 PC03 2 60    # 태스크 2개를 60초 동안 실행
-./scripts/rackctl assign R01 PC03 2       # 중지할 때까지 실행
-./scripts/rackctl stop R01 PC03 1         # 1개 중지
-./scripts/rackctl stop R01 PC03 all       # 전부 중지
+python3 scripts/rackctl assign R01 PC03 2 60    # 태스크 2개를 60초 동안 실행
+python3 scripts/rackctl assign R01 PC03 2       # 중지할 때까지 실행
+python3 scripts/rackctl stop R01 PC03 1         # 1개 중지
+python3 scripts/rackctl stop R01 PC03 all       # 전부 중지
 
-./scripts/rackctl status R01              # 서버별 태스크 수와 온도
-./scripts/rackctl temp R01 PC03 GPU 10    # 최근 10초 온도 (RocksDB 범위 조회)
-./scripts/rackctl alerts                  # 전체 경고 (alerts R01, alerts R01 PC03도 가능)
-./scripts/rackctl stats                   # SST 파일 수, flush와 compaction 횟수
+python3 scripts/rackctl status R01              # 서버별 태스크 수와 온도
+python3 scripts/rackctl temp R01 PC03 GPU 10    # 최근 10초 온도 (RocksDB 범위 조회)
+python3 scripts/rackctl alerts                  # 전체 경고 (alerts R01, alerts R01 PC03도 가능)
+python3 scripts/rackctl stats                   # SST 파일 수, flush와 compaction 횟수
 ```
 
-서버 1대의 태스크는 최대 10개이고, 넘는 요청은 전체가 거절된다. `rackctl`은 아래 REST API를 부른다.
+`rackctl`은 Ubuntu 기본 Python만 쓰므로 따로 설치할 것이 없다. 서버 1대의 태스크는 최대 10개이고, 넘는 요청은 전체가 거절된다. `rackctl`은 아래 REST API를 부른다.
 
 | 대상 | 요청 |
 |---|---|
@@ -71,11 +71,15 @@ python3 scripts/run_experiment.py 256     # 조건 B: memtable 256KB
 python3 scripts/plot.py                   # 그래프와 요약표
 ```
 
-실험 중에는 1분에 랙마다 PC01~PC03에 태스크 2개씩을 5분 동안 배정한다. 결과는 `results/`에 저장된다.
+컨테이너가 뜬 뒤 monitor가 응답하면 20초 안정화하고 측정을 시작한다. 측정 1분에 랙마다 PC01~PC03에 태스크 2개씩을 5분 동안 배정한다.
+끝나면 초당 쓰기 건수(목표 144건), 전송 실패 건수, 경고 건수(START 12건, END 12건)가 출력된다. 전송 실패가 많으면 VM이 바빴던 것이므로 다시 실행한다.
+
+결과는 `results/`에 저장된다.
 
 - `memtable_1024kb.csv`, `memtable_256kb.csv`: 10초마다 기록한 측정값
 - `alerts_1024kb.csv`, `alerts_256kb.csv`: 경고 기록
-- `comparison.png`, `summary.md`: 두 조건 비교
+- `comparison.png`: 두 조건을 겹쳐 그린 그래프 (SST 파일 수, L0 파일 수, 누적 compaction, L0·L1 크기, 누적 compaction 쓰기량)
+- `summary.md`: 실험 종료 시점의 비교표 (flush·compaction 횟수, 레벨별 파일 수, 쓰기 증폭)
 
 ## 6. 종료와 정리
 
