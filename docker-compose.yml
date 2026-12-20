@@ -1,5 +1,5 @@
 # Created: 2026-12-21 04:21
-# rack 4개 + monitor 1개.
+# rack 4개(Python + FastAPI) + monitor 1개(Java + Spring Boot).
 # 전송 주기는 1초로 고정한다.
 # memtable 크기 변경: MEMTABLE_KB=256 docker compose up -d --wait (기본 1024)
 name: rackmon
@@ -22,7 +22,6 @@ x-rack-env: &rack-env
   SERVER_COUNT: 12
   INTERVAL_MS: 1000
   MONITOR_URL: http://monitor:8080
-  JAVA_TOOL_OPTIONS: -Xmx256m
 
 services:
   monitor:

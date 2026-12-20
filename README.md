@@ -2,14 +2,14 @@
 
 서버 48대(랙 4개 × 12대)의 CPU/GPU/MEM 온도를 시뮬레이션하고, 과열 경고와 함께 RocksDB에 저장한다.
 
-| 컨테이너 | 역할 | 포트(VM 내부) |
-|---|---|---|
-| `rack-R01` ~ `rack-R04` | 서버 12대의 태스크와 온도를 시뮬레이션하고 monitor로 전송 | 8081 ~ 8084 |
-| `monitor` | 온도 수신, 경고 판정, RocksDB 저장, 조회 | 8080 |
+| 컨테이너 | 구현 | 역할 | 포트(VM 내부) |
+|---|---|---|---|
+| `rack-R01` ~ `rack-R04` | Python, FastAPI | 서버 12대의 태스크와 온도를 시뮬레이션하고 monitor로 전송 | 8081 ~ 8084 |
+| `monitor` | Java, Spring Boot, rocksdbjni | 온도 수신, 경고 판정, RocksDB 저장, 조회 | 8080 |
 
 ## 1. 환경과 설치
 
-Ubuntu 24.04 VM, Docker와 compose, Python 3. Java와 Maven은 Docker 안에서 쓰므로 설치하지 않아도 된다.
+Ubuntu 24.04 VM, Docker와 compose, Python 3. Java, Maven과 rack의 Python 패키지는 Docker 안에서 설치되므로 VM에 따로 설치하지 않아도 된다.
 
 ```bash
 sudo apt update

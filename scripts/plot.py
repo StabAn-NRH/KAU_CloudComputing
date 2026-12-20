@@ -28,7 +28,7 @@ def plot(data):
         ("Compactions (cumulative)", "compactions", 1),
         ("L0 size (MB)", "l0_bytes", MB),
         ("L1 size (MB)", "l1_bytes", MB),
-        ("L2 size (MB)", "l2_bytes", MB),
+        ("Compaction writes (MB, cumulative)", "compact_write_bytes", MB),
     ]
     fig, axes = plt.subplots(2, 3, figsize=(12, 6), sharex=True)
     for ax, (title, column, unit) in zip(axes.flat, panels):

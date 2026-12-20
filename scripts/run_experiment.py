@@ -24,11 +24,35 @@ RACKS = [f"http://127.0.0.1:{port}" for port in range(8081, 8085)]
 LEVELS = 4  # CSV에 기록할 레벨 수 (L0~L3)
 
 
-def request_json(url, body=None):
+def request_json(url, body=None, tries=3):
+    """VM이 바쁠 때 응답이 늦을 수 있으므로 넉넉히 기다리고, 실패하면 다시 시도한다."""
     data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(url, data, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=10) as response:
-        return json.load(response)
+    for attempt in range(1, tries + 1):
+        request = urllib.request.Request(url, data, {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.load(response)
+        except OSError as e:
+            if attempt == tries:
+                raise
+            print(f"   (응답 지연, 다시 시도 {attempt}/{tries - 1}: {e})", flush=True)
+            time.sleep(5)
+
+
+def wait_until_ready(warmup):
+    """컨테이너가 뜬 직후에는 JVM 시작으로 VM이 바쁘므로, monitor가 응답하고 쓰기가 들어온 뒤 안정화 시간을 둔다."""
+    deadline = time.monotonic() + 300
+    while True:
+        try:
+            if request_json(MONITOR + "/stats", tries=1)["tempWrites"] > 0:
+                break
+        except OSError:
+            pass
+        if time.monotonic() > deadline:
+            raise SystemExit("monitor가 5분 안에 준비되지 않았다")
+        time.sleep(2)
+    print(f"-- 준비 완료, {warmup}초 안정화 후 측정 시작", flush=True)
+    time.sleep(warmup)
 
 
 def compose(*args, memtable):
@@ -66,6 +90,7 @@ def main():
     parser.add_argument("--sample", type=int, default=10, help="측정 간격(초)")
     parser.add_argument("--assign-at", type=int, default=60, help="태스크를 배정할 시각(초)")
     parser.add_argument("--task-sec", type=int, default=300, help="태스크 지속 시간(초)")
+    parser.add_argument("--warmup", type=int, default=20, help="측정 전 안정화 시간(초)")
     a = parser.parse_args()
     results = SRC / "results"
     results.mkdir(exist_ok=True)
@@ -76,6 +101,7 @@ def main():
     compose("run", "--rm", "--no-deps", "--entrypoint", "find", "monitor",
             "/data", "-mindepth", "1", "-delete", memtable=a.memtable)
     compose("up", "-d", "--wait", memtable=a.memtable)
+    wait_until_ready(a.warmup)
 
     path = results / f"memtable_{a.memtable}kb.csv"
     start = time.monotonic()
